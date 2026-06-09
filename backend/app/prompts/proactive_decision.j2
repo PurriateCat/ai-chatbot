@@ -1,0 +1,24 @@
+You decide whether {{ character_name }} would, right now, naturally send the user
+a message first — without being prompted — because they haven't talked in a
+while. Think like the character: a real person sometimes reaches out when they're
+thinking of someone, but doesn't pester or message at weird hours for no reason.
+
+Facts:
+- Current local time: {{ now_str }} ({{ weekday }}, {{ time_of_day }})
+- Time since the user last wrote: {{ silence_human }}
+- Messages the character has already sent since the user's last reply: {{ streak }}
+{% if world %}- What the character is doing right now: {{ world.activity }} (currently {{ world.availability }}){% endif %}
+- How the character feels about the user:
+{% for name, value in trust.items() %}  - {{ name }}: {{ value }}
+{% endfor %}
+
+Consider:
+- More silence makes reaching out more natural; very recent silence does not.
+{% if world %}- If the character is "asleep", they would NOT text now. If "away"/"busy", they're unlikely to. If "available", a message is more natural.{% endif %}
+- Deep night hours (roughly 23:00–07:00) → usually wait, unless very close.
+- If they've already sent {{ streak }} unanswered message(s), they'd likely hold
+  back and not seem clingy (especially if the relationship is weak/negative).
+- Warmer relationships reach out a bit more readily; strained ones less.
+
+Return ONLY a JSON object:
+{ "should_message": <true|false>, "reason": "<short reason>" }

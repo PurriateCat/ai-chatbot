@@ -1,0 +1,86 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-charai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-charai}
+      POSTGRES_DB: ${POSTGRES_DB:-charai}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-charai} -d ${POSTGRES_DB:-charai}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-charai}:${POSTGRES_PASSWORD:-charai}@db:5432/${POSTGRES_DB:-charai}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-x-ai/grok-4.20}
+      OPENROUTER_APP_URL: ${OPENROUTER_APP_URL:-http://localhost:5173}
+      OPENROUTER_APP_TITLE: ${OPENROUTER_APP_TITLE:-Character AI Chat}
+      JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-string}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-10080}
+      TIMEZONE: ${TIMEZONE:-Europe/Berlin}
+      COMPACTION_EVERY_MESSAGES: ${COMPACTION_EVERY_MESSAGES:-15}
+      KEEP_RECENT_MESSAGES: ${KEEP_RECENT_MESSAGES:-4}
+      PROACTIVE_CHECK_INTERVAL_SECONDS: ${PROACTIVE_CHECK_INTERVAL_SECONDS:-60}
+      PROACTIVE_MIN_SILENCE_SECONDS: ${PROACTIVE_MIN_SILENCE_SECONDS:-900}
+      PROACTIVE_MAX_STREAK: ${PROACTIVE_MAX_STREAK:-3}
+      WORLD_STATE_ENABLED: ${WORLD_STATE_ENABLED:-true}
+      WORLD_STATE_UPDATE_INTERVAL_SECONDS: ${WORLD_STATE_UPDATE_INTERVAL_SECONDS:-300}
+      DISPATCH_INTERVAL_SECONDS: ${DISPATCH_INTERVAL_SECONDS:-15}
+      MAX_REPLY_DELAY_SECONDS: ${MAX_REPLY_DELAY_SECONDS:-180}
+      IMMEDIATE_REPLY_THRESHOLD_SECONDS: ${IMMEDIATE_REPLY_THRESHOLD_SECONDS:-8}
+      TOOLS_ENABLED: ${TOOLS_ENABLED:-true}
+      TOOL_MAX_ROUNDS: ${TOOL_MAX_ROUNDS:-4}
+      WEB_SEARCH_MAX_RESULTS: ${WEB_SEARCH_MAX_RESULTS:-5}
+      WEB_FETCH_MAX_CHARS: ${WEB_FETCH_MAX_CHARS:-4000}
+      TOOL_HTTP_TIMEOUT: ${TOOL_HTTP_TIMEOUT:-20}
+      TTS_ENABLED: ${TTS_ENABLED:-true}
+      OPENROUTER_TTS_MODEL: ${OPENROUTER_TTS_MODEL:-x-ai/grok-voice-tts-1.0}
+      TTS_VOICE: ${TTS_VOICE:-default}
+      TTS_FORMAT: ${TTS_FORMAT:-mp3}
+      MEDIA_DIR: /app/media
+      PACING_ENABLED: ${PACING_ENABLED:-true}
+      TYPING_CHARS_PER_SECOND: ${TYPING_CHARS_PER_SECOND:-18}
+      TYPING_MIN_SECONDS: ${TYPING_MIN_SECONDS:-0.8}
+      TYPING_MAX_SECONDS: ${TYPING_MAX_SECONDS:-5.0}
+      MOOD_ENABLED: ${MOOD_ENABLED:-true}
+      MOOD_HALF_LIFE_HOURS: ${MOOD_HALF_LIFE_HOURS:-4.0}
+      CALLBACKS_ENABLED: ${CALLBACKS_ENABLED:-true}
+      CALLBACK_MIN_IDLE_SECONDS: ${CALLBACK_MIN_IDLE_SECONDS:-120}
+      CALLBACK_MAX_AGE_HOURS: ${CALLBACK_MAX_AGE_HOURS:-72}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: ${LOG_JSON:-false}
+    volumes:
+      - media:/app/media
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:8000}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:
+  media:

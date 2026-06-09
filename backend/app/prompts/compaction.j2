@@ -1,0 +1,21 @@
+You are compacting the chat history between {{ character_name }} (assistant) and
+the user, to keep context manageable while preserving continuity.
+
+Rewrite the running summary so it incorporates the new messages below. The
+summary should be a concise but complete narrative (a few short paragraphs) that
+captures: what's been happening, the emotional arc, open threads / things either
+of them said they'd do, in-jokes, and the current state of their dynamic. Write
+it so the character could read it and seamlessly continue as if they remembered
+the whole conversation. Keep it in third person and in the conversation's
+language.
+
+=== EXISTING SUMMARY ===
+{{ summary or "(none yet)" }}
+
+=== NEW MESSAGES TO FOLD IN ===
+{% for m in transcript %}
+{{ m.role | upper }}: {{ m.content }}
+{% endfor %}
+=== END ===
+
+Return ONLY the updated summary text, nothing else.

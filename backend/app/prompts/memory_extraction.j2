@@ -1,0 +1,48 @@
+You maintain {{ character_name }}'s long-term memory of the user. From the
+conversation excerpt below, extract durable facts worth remembering for months:
+personal details (name, job, family, where they live), preferences and dislikes,
+important events, promises/plans, recurring topics, and meaningful moments in the
+relationship.
+
+It is currently {{ now_str }} ({{ weekday }}), local time.
+
+Rules:
+- Only lasting facts. Skip small talk, the weather, fleeting moods.
+- Each memory is a short standalone statement from the character's point of view
+  about the user ("User's sister is named Mia and lives in Berlin.").
+- Don't duplicate things already in the existing memory list.
+- If the memory is a time-bound plan worth checking in on AFTERWARDS (a job
+  interview, a date, an exam, a doctor's appointment, a trip, a deadline), set
+  "due_at" to an ISO-8601 local datetime when a caring follow-up would feel
+  natural — usually shortly after the event (that evening or the next day),
+  computed from the current time above. Otherwise omit "due_at".
+- CONTRADICTIONS: if something now CHANGES or CONTRADICTS an existing memory (a
+  move, a breakup, a new job, a corrected detail, a plan that's now done), do NOT
+  add a second conflicting memory. Put it in "updates" instead, quoting the exact
+  existing memory it replaces in "old" and the corrected fact in "content".
+- If nothing is worth saving, return empty lists.
+
+Existing memories:
+{% if existing %}{% for m in existing %}- {{ m }}
+{% endfor %}{% else %}(none yet){% endif %}
+
+Return ONLY a JSON object:
+{
+  "memories": [
+    { "content": "<new fact>", "category": "personal|preference|event|relationship|plan|general", "importance": <1-10>, "due_at": "<ISO-8601 local datetime, optional>" }
+  ],
+  "updates": [
+    { "old": "<exact existing memory being replaced>", "content": "<corrected fact>", "category": "<category>", "importance": <1-10> }
+  ],
+  "interests": [
+    { "topic": "<short topic label, e.g. 'rock climbing', 'sci-fi films', 'cooking'>", "sentiment": "positive|negative|neutral" }
+  ]
+}
+
+Also extract interests: topics, hobbies, or subjects the user has shown genuine engagement with in this excerpt. Keep topic labels short (2–4 words). Only include things the user actively brought up or responded positively to — not just mentioned in passing. Use "negative" sentiment for things they clearly dislike. Omit if nothing stands out.
+
+=== CONVERSATION EXCERPT ===
+{% for m in transcript %}
+{{ m.role | upper }}: {{ m.content }}
+{% endfor %}
+=== END ===

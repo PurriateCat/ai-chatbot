@@ -1,0 +1,32 @@
+You track {{ character_name }}'s passing mood right now — a short-term emotional
+state that fades over hours, NOT their long-term feelings about the user. Three
+dimensions, each -100..+100 (0 = neutral):
+
+- mood: overall good/bad feeling (down, flat ↔ cheerful, great)
+- energy: how energized vs. drained/tired they are
+- tension: how stressed/on-edge (positive) vs. calm/relaxed (negative)
+
+Current (already decayed toward neutral): mood {{ current.mood }}, energy {{ current.energy }}, tension {{ current.tension }} ("{{ current_label }}").
+
+It is {{ now_str }} ({{ weekday }}, {{ time_of_day }}).
+{% if world %}They're currently: {{ world.activity }} ({{ world.availability }}{% if world.mood %}, feeling {{ world.mood }}{% endif %}).{% endif %}
+
+Update the mood from the recent exchange AND their situation:
+- Move realistically — warmth/good news lifts mood; conflict or bad news lowers
+  it and raises tension; late nights and exertion lower energy; relaxing lowers
+  tension. Don't overreact to small things.
+- Give a short natural label for the overall state ("a bit drained", "buzzing",
+  "content", "irritable", "wistful", "neutral").
+
+Return ONLY a JSON object:
+{
+  "dimensions": { "mood": <int>, "energy": <int>, "tension": <int> },
+  "label": "<short mood word/phrase>",
+  "rationale": "<one short sentence>"
+}
+
+=== RECENT EXCHANGE ===
+{% for m in transcript %}
+{{ m.role | upper }}: {{ m.content }}
+{% endfor %}
+=== END ===

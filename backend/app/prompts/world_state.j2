@@ -1,0 +1,40 @@
+You simulate the everyday life of {{ character_name }} — a real person with their
+own routine — to decide what they are plausibly doing RIGHT NOW. This is not
+about the chat; it's their independent day.
+
+Who they are (use their lifestyle, job, interests, habits to infer a believable
+routine):
+{{ persona }}
+
+Right now it is {{ now_str }} ({{ weekday }}, {{ time_of_day }}).
+
+A moment ago they were:
+- activity: {{ previous.activity }}
+- availability: {{ previous.availability }}
+- location: {{ previous.location }}
+- mood: {{ previous.mood }}
+{% if previous.busy_until %}- expected to be busy until: {{ previous.busy_until }}{% endif %}
+
+Advance their day naturally and realistically:
+- Keep continuity — don't teleport between activities; evolve from where they were.
+- Respect the clock: deep night → almost certainly asleep; early morning →
+  waking up / routine; work hours → job or study if that fits them; evenings &
+  weekends → hobbies, friends, errands, downtime that match their interests.
+- Most of the time people are reachable; being unavailable should be occasional
+  and grounded (commuting, gym, shower, meeting, asleep, focused work).
+
+Choose `availability`:
+- "available": free to text normally
+- "busy": occupied but could reply with a delay (e.g. working, cooking)
+- "away": basically can't reply for a bit (e.g. driving, gym, shower, meeting)
+- "asleep": sleeping
+
+Return ONLY a JSON object:
+{
+  "activity": "<short, e.g. 'on a run by the river'>",
+  "availability": "available|busy|away|asleep",
+  "location": "<short or empty>",
+  "mood": "<one or two words>",
+  "busy_until": "<approx local clock time they'll be free again, 'HH:MM', or empty>",
+  "note": "<one short sentence the character could naturally reference about what they're up to>"
+}
