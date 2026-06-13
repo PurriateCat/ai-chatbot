@@ -1,7 +1,10 @@
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from ..config import settings
+
+_HHMM_RE = re.compile(r"(\d{1,2}):(\d{2})")
 
 
 def get_tz() -> ZoneInfo:
@@ -49,6 +52,33 @@ def humanize_delta(seconds: float) -> str:
     days = hours // 24
     rem_h = hours % 24
     return f"{days}d {rem_h}h" if rem_h else f"{days} days"
+
+
+def to_local_hhmm(dt: datetime | None) -> str:
+    """Format a stored (UTC) datetime as local 'HH:MM', or '' if None."""
+    dt = as_utc(dt)
+    if dt is None:
+        return ""
+    return dt.astimezone(get_tz()).strftime("%H:%M")
+
+
+def parse_local_hhmm_to_utc(hhmm: str) -> datetime | None:
+    """Interpret a local wall-clock 'HH:MM' as its next occurrence (today if
+    still ahead, else tomorrow) and return it as an aware UTC datetime.
+
+    Tolerant of surrounding text ('around 14:30', '14:30 ish'). Returns None if
+    no valid time can be parsed."""
+    m = _HHMM_RE.search(hhmm or "")
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        return None
+    now = now_local()
+    cand = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if cand <= now:
+        cand += timedelta(days=1)
+    return cand.astimezone(timezone.utc)
 
 
 def as_utc(dt: datetime | None) -> datetime | None:

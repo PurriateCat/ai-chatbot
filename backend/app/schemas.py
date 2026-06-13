@@ -54,6 +54,7 @@ class CharacterSummary(BaseModel):
     name: str
     appearance: str
     greeting: str
+    avatar_url: str = ""
     conversation_id: int
     created_at: datetime
 
@@ -62,12 +63,25 @@ class CharacterDetail(CharacterSummary):
     persona_prompt: str
 
 
+class AvatarRegenerateRequest(BaseModel):
+    # Optional edited appearance description; when provided it's saved on the
+    # character and used for this (and future) generations.
+    appearance: str | None = Field(default=None, max_length=2000)
+
+
+class AvatarOut(BaseModel):
+    avatar_url: str
+    avatar_seed: int
+    appearance: str
+
+
 # ---- Chat ----
 class MessageOut(BaseModel):
     id: int
     role: str
     content: str
     audio_url: str = ""
+    image_url: str = ""
     is_proactive: bool
     created_at: datetime
 
@@ -76,7 +90,9 @@ class MessageOut(BaseModel):
 
 
 class SendMessageRequest(BaseModel):
-    content: str
+    content: str = ""
+    # Optional attached image as a base64 data URI ("data:image/png;base64,...").
+    image_data: str | None = Field(default=None)
 
 
 class TrustOut(BaseModel):
@@ -91,6 +107,7 @@ class TrustOut(BaseModel):
 class MemoryOut(BaseModel):
     id: int
     content: str
+    subject: str = "user"
     category: str
     importance: int
 
@@ -107,6 +124,19 @@ class InterestOut(BaseModel):
         from_attributes = True
 
 
+class LifeEventOut(BaseModel):
+    id: int
+    summary: str
+    valence: int
+    relates_to: str = ""
+    worth_sharing: bool = False
+    shared: bool = False
+    happened_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 class WorldOut(BaseModel):
     enabled: bool
     availability: str
@@ -115,3 +145,5 @@ class WorldOut(BaseModel):
     mood: str
     busy_until: str
     note: str
+    user_present: bool = False
+    visit_note: str = ""

@@ -94,7 +94,7 @@ async def update_mood(
     )
     try:
         result = await openrouter.complete_json(
-            [{"role": "user", "content": prompt}], temperature=0.3
+            [{"role": "user", "content": prompt}], temperature=0.3, tag="mood"
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("mood update failed (conv=%s): %s", conversation.id, exc)

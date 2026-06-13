@@ -72,12 +72,53 @@ rolling summary. Assembled in `services/prompt_builder.py:build_chat_messages`.
   (4) into `Conversation.summary` and set `Message.compacted=True`. Context =
   summary + messages where `compacted=False`.
 - **Long-term memory** (`services/memory.py`): extracted during compaction into
-  the `memories` table; always injected, independent of the summary.
+  the `memories` table, independent of the summary. Each memory has a `subject`:
+  `user` (facts about the user) or `self` (facts the character established about
+  *itself* — job, hobbies, background — for self-consistency).
+  `prompt_builder` splits them; `system.j2` injects user facts under "WHAT YOU
+  REMEMBER (about them)" and self facts under "ABOUT YOUR OWN LIFE". The
+  Relationship panel shows them as two groups.
+  **Semantic retrieval** (`get_relevant_memories` + `openrouter.embed`): instead
+  of injecting everything, each memory's `content` is embedded (`EMBEDDING_MODEL`,
+  stored as a JSON vector in `Memory.embedding`; cosine in Python — no pgvector)
+  and only the relevant ones go in per turn. Hybrid: **all** `self` memories +
+  the `MEMORY_ALWAYS_TOP_N` most-important `user` ones + the
+  `MEMORY_RETRIEVAL_TOP_K` most similar to the recent transcript. Embedded on
+  write in `extract_memories`; old rows lazily backfilled in `_ensure_embeddings`.
+  Falls back to importance ranking if embeddings fail or
+  `MEMORY_RETRIEVAL_ENABLED=false`. `prompt_builder` passes the last ~6 messages
+  as the query; `get_memories` (all) still backs the panel/API. Embedding creds
+  default to the OpenRouter ones (`settings.embedding_base/_key`), overridable via
+  `EMBEDDING_BASE_URL`/`EMBEDDING_API_KEY`.
+- **Interest graph** (`services/memory.py` + `memory_extraction.j2`): the same
+  extraction pass also returns `interests` (`{topic, sentiment}`), upserted into
+  the `interests` table (`_update_interests`; positive bumps score, negative
+  decrements, 0-score topics hidden). Top topics inject into `system.j2` and are
+  exposed via `GET /conversations/{id}/interests`.
 - **Trust** (`services/trust.py`): 5 independent dimensions (`trust, affection,
   attraction, comfort, respect`), each −100…+100, re-rated after each turn.
   **No hard gates** — values are injected and interpreted by the model. Default
   set lives in `DEFAULT_DIMENSIONS`; changing it means updating
   `prompts/trust_update.j2` and the frontend `DIM_LABELS` in `pages/Chat.jsx`.
+  **Pacing is deliberately slow:** the model proposes new absolute values but
+  `_limit_step` caps the per-turn move — asymmetric `TRUST_MAX_RISE_PER_TURN`
+  (default 3) vs. `TRUST_MAX_DROP_PER_TURN` (default 8), so closeness is earned
+  gradually while hurtful behaviour can cost more. `trust_update.j2` is written
+  to default to *no change* and gate progress on conversational substance (terse
+  small talk moves nothing). This deterministic clamp is the real pacing control
+  — loosen it via env, not by softening the prompt. Trust also **decays toward
+  neutral** with a long half-life (`TRUST_DECAY_HALF_LIFE_DAYS`, default 10), so
+  feelings cool when not reinforced and the relationship "breathes" instead of
+  only ratcheting up — mirrors `mood.py`'s decay but far slower. Decay is computed
+  on read (`_decayed_dims`/`current_trust`, not persisted on read) and locked in
+  when `update_trust` next runs; `prompt_builder` and `/trust` inject the decayed
+  values, so use `trust.current_trust` (not raw `state.dimensions`) for the live
+  picture. Toggle `TRUST_DECAY_ENABLED`.
+- **Relationship phase** (`services/trust.py:compute_phase`): a stage label
+  (stranger → acquaintance → friend → close friend → intimate, or strained /
+  estranged when negative) derived deterministically from the trust dimensions,
+  stored on `TrustState.phase`, recomputed on each trust update. Injected into
+  `system.j2` (with per-phase behavioral guidance) and returned on `/trust`.
 - **Proactive messaging** (`scheduler.py` + `services/proactive.py`): an asyncio
   loop started in `main.py`'s lifespan sweeps conversations where the user is
   quiet; a separate decision call (`prompts/proactive_decision.j2`) decides
@@ -85,8 +126,16 @@ rolling summary. Assembled in `services/prompt_builder.py:build_chat_messages`.
   Frontend surfaces these via polling (`GET .../messages?after=<id>`).
 - **World state + delayed replies** (`services/world.py`): a per-conversation
   `WorldState` (availability/activity/mood/location/busy_until) is advanced by a
-  background loop (`prompts/world_state.j2`) from the persona + clock. On send,
-  `compute_delay(ws)` maps availability → a reply delay (capped by
+  background loop (`prompts/world_state.j2`) from the persona + clock. **It holds,
+  it doesn't churn:** each generation predicts a `hold_until` clock time, parsed
+  into `WorldState.valid_until` (`timeutil.parse_local_hhmm_to_utc`, clamped to
+  `[WORLD_STATE_MIN_HOLD_SECONDS, WORLD_STATE_MAX_HOLD_SECONDS]`); `world_sweep`
+  skips a conversation while `now < valid_until`, so the status only re-rolls once
+  its predicted window elapses (a default state has no `valid_until` and generates
+  immediately). For realism the prompt is fed the current time + previous
+  `hold_until`, a rolling `WorldState.history` of recent states (last 4), and the
+  last few chat turns (`_recent_transcript`, queried locally so `world` stays a
+  leaf). On send, `compute_delay(ws)` maps availability → a reply delay (capped by
   `MAX_REPLY_DELAY_SECONDS`). If it exceeds `IMMEDIATE_REPLY_THRESHOLD_SECONDS`
   the reply is **deferred**: a `ScheduledMessage` is queued and the router
   returns an SSE `{"type":"delayed",...}` instead of streaming; the dispatch loop
@@ -97,6 +146,24 @@ rolling summary. Assembled in `services/prompt_builder.py:build_chat_messages`.
   the send path never blocks. Disable everything with `WORLD_STATE_ENABLED=false`.
   Scheduler runs **two** loops (proactive; world+dispatch) — `start()` returns a
   task list that the lifespan cancels.
+
+- **Visit mode** (`services/world.py` + `tools.py` + `system.j2`): rides on
+  `WorldState` (`user_present`, `visit_note`, `visit_started_at`). Two chat tools
+  (`start_visit`/`end_visit`, schemas in `tools.py`, gated by `VISIT_MODE_ENABLED`
+  **and** `WORLD_STATE_ENABLED`) let the character flip the chat from texting to
+  "physically together in person" when the user comes over / they meet up. Like
+  the media tools they need DB context, so they're **not** in `execute_tool` —
+  `chat_service` handles them inline in the tool loop (`world.start_visit`/
+  `end_visit`), feeds a framing string back so the model rewrites the same turn,
+  and emits `{"type":"visit","state":"started"|"ended",...}` SSE. While
+  `user_present`: the world sweep is **frozen** (no LLM day-advance) and
+  `compute_delay` returns 0 (replies always immediate, never deferred);
+  `system.j2` swaps the "what you're doing" block for a visit block that
+  **suspends the no-roleplay rule** and tells the model to play out an embodied
+  in-person scene. `world_sweep` auto-ends visits older than `VISIT_MAX_HOURS`.
+  Exposed on `GET /conversations/{id}/world` (`user_present`/`visit_note`);
+  frontend shows a banner + subtitle and tracks it via the `visit` SSE event and
+  the world poll.
 
 - **Agent tools** (`services/tools.py`): two OpenAI-style function tools —
   `web_search` (DuckDuckGo HTML, no key) and `web_fetch` (BeautifulSoup text,
@@ -111,6 +178,40 @@ rolling summary. Assembled in `services/prompt_builder.py:build_chat_messages`.
   status surfaces to the client as `{"type":"tool","name",...}` SSE events.
   Toggle with `TOOLS_ENABLED`. Adding a tool = add a schema to `TOOLS` + a branch
   in `execute_tool`; everything else is generic.
+
+- **Media tools** (`send_voice_note`, `send_image`): these need DB + conversation
+  context, so their schemas live in `tools.py` (`VOICE_NOTE_TOOL`, `IMAGE_TOOL`,
+  surfaced via `chat_tools()`) but they are **not** dispatched through
+  `execute_tool` — `chat_service` handles them inline in the tool loop via
+  `_send_voice_note` / `_send_image`, persisting an assistant `Message` with
+  `audio_url` / `image_url` and emitting a `{"type":"voice"|"image",...}` SSE
+  event. A media-only turn (no text produced) ends with a `done` carrying
+  `media_only`. Voice → `services/voice.py` (`TTS_ENABLED`); image →
+  `services/image.py` (`IMAGE_TOOL_ENABLED`), whose prompt is anchored on
+  `character.appearance` and reuses `character.avatar_seed` for a consistent look.
+
+- **User image uploads / vision** (`services/uploads.py`): media also flows the
+  other way — the user can attach a picture. The frontend sends it as a base64
+  data URI in the `image_data` field of the existing `POST .../messages` body (no
+  separate endpoint; `streamPost` stays JSON). `uploads.store_data_uri` validates
+  (MIME allowlist + `UPLOAD_MAX_BYTES`) and writes to `/media/uploads`; the user
+  `Message` **reuses** `image_url` (role=`user`), `content` holds the optional
+  caption. `prompt_builder.build_chat_messages` turns such a user turn into
+  multimodal content (`[{type:text},{type:image_url}]`) and inlines the file as a
+  base64 data URI via `uploads.to_data_uri` — OpenRouter can't fetch our local
+  `/media` URLs, so the bytes must ride along (`openrouter.py` passes `messages`
+  through unchanged). `OPENROUTER_MODEL` must be vision-capable; gate with
+  `VISION_ENABLED`. `log_chat_prompt` flattens list-content for the dump.
+
+- **Avatars** (`services/avatar.py`): anime-style image generated from the
+  persona's appearance via `openrouter.generate_image` (`IMAGE_MODEL`, a
+  chat-completions call with `modalities:["image"]`; images come back in
+  `message.images[].image_url.url` as base64 data URIs). `Character.avatar_seed`
+  is a fixed random seed so the look is reproducible. Finalize kicks off a
+  background generation; the **avatar studio** (`pages/AvatarStudio.jsx`, route
+  `/create/:id/avatar`) lets the user edit appearance + reroll the seed via
+  `POST /characters/:id/avatar` (synchronous). Files are served from
+  `/media/avatars` + `/media/chat`. Toggle with `AVATAR_ENABLED`.
 
 - **Pacing** (`chat_service.stream_reply`): with `PACING_ENABLED`, the full reply
   is generated first (deltas are *not* streamed live), then split via
@@ -158,6 +259,18 @@ with `request_id="-"`. Controlled by `LOG_LEVEL` and `LOG_JSON` env vars. Use
 named loggers (`logging.getLogger("app.<area>")` or `__name__`); never call
 `print()` or `basicConfig()`. httpx/uvicorn.access are pinned to WARNING to cut
 noise — don't undo that without reason. `/health` is logged at DEBUG.
+Setting `LOG_PROMPTS=true` makes `prompt_builder` dump the **full assembled chat
+prompt** (system + persona + memory + trust + world + summary + the un-compacted
+history) and the generated reply on the `app.prompt` logger — verbose, debug-only.
+`build_chat_messages` calls `log_chat_prompt` itself, so every chat generation
+(live/proactive/delayed/callback) is covered; `chat_service` calls `log_reply`.
+The **background/auxiliary** LLM calls (world, trust, mood, memory, life events,
+proactive decision, compaction, character creation) are logged at the
+`openrouter` chokepoint instead: pass `tag="<area>"` to `complete`/`complete_json`
+/`complete_turn`/`stream_*` and `_log_prompt`/`_log_response` dump that call's
+prompt + raw response on the same `app.prompt` logger. Chat calls stay **untagged**
+so they aren't double-logged (prompt_builder already covers them). Adding a new
+background LLM call = pass a `tag=` to see it under `LOG_PROMPTS`.
 
 ### Frontend
 - `api.js` — REST helper + `streamPost` (consumes `text/event-stream` via

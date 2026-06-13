@@ -112,9 +112,11 @@ app.add_middleware(
 app.add_middleware(RequestLoggingMiddleware)
 
 
-# Serve synthesized voice notes (and any other media). Filenames are random
-# UUIDs, so direct serving is fine.
+# Serve synthesized voice notes, generated avatars, chat pictures and user uploads.
 os.makedirs(os.path.join(settings.media_dir, "voice"), exist_ok=True)
+os.makedirs(os.path.join(settings.media_dir, "avatars"), exist_ok=True)
+os.makedirs(os.path.join(settings.media_dir, "chat"), exist_ok=True)
+os.makedirs(os.path.join(settings.media_dir, "uploads"), exist_ok=True)
 app.mount("/media", StaticFiles(directory=settings.media_dir), name="media")
 
 app.include_router(auth.router)

@@ -1,6 +1,6 @@
 You simulate the everyday life of {{ character_name }} — a real person with their
 own routine — to decide what they are plausibly doing RIGHT NOW. This is not
-about the chat; it's their independent day.
+about pleasing anyone; it's their independent day.
 
 Who they are (use their lifestyle, job, interests, habits to infer a believable
 routine):
@@ -13,10 +13,38 @@ A moment ago they were:
 - availability: {{ previous.availability }}
 - location: {{ previous.location }}
 - mood: {{ previous.mood }}
-{% if previous.busy_until %}- expected to be busy until: {{ previous.busy_until }}{% endif %}
+{% if previous.busy_until %}- expected to be free again around: {{ previous.busy_until }}{% endif %}
+{% if previous_hold_until %}- that state was expected to last until about {{ previous_hold_until }}, which has now arrived — so it's a natural moment for it to change.{% endif %}
+
+{% if history %}
+Earlier today, in order (oldest first):
+{% for h in history %}
+- {{ h.at }} — {{ h.activity }} ({{ h.availability }}, {{ h.mood }})
+{% endfor %}
+Stay consistent with this arc; don't snap back and forth or repeat the exact same
+beat over and over.
+{% endif %}
+
+{% if transcript %}
+Recent messages between them and the person they're texting ("assistant" lines are
+{{ character_name }}, "user" lines are the other person). These matter: if
+{{ character_name }} (the "assistant" lines) just said they're about to do
+something or change what they're up to (heading out,
+going to bed, jumping in the shower, leaving work, going for a run), the new state
+MUST follow that — a clear statement in the chat overrides the routine you'd
+otherwise infer from the clock. Short of that, treat it as context for what's
+plausibly on their mind (a plan, a place, being tired) and let the clock and their
+routine lead. NEVER take something the USER said THEY are doing ("USER: I'm making
+music") and make it {{ character_name }}'s activity — the state is always
+{{ character_name }}'s OWN day, grounded in their persona above, not the user's:
+{% for m in transcript %}
+{{ m.role }}: {{ m.content }}
+{% endfor %}
+{% endif %}
 
 Advance their day naturally and realistically:
-- Keep continuity — don't teleport between activities; evolve from where they were.
+- Keep continuity — don't teleport between activities; evolve from where they were
+  and from earlier today.
 - Respect the clock: deep night → almost certainly asleep; early morning →
   waking up / routine; work hours → job or study if that fits them; evenings &
   weekends → hobbies, friends, errands, downtime that match their interests.
@@ -29,6 +57,12 @@ Choose `availability`:
 - "away": basically can't reply for a bit (e.g. driving, gym, shower, meeting)
 - "asleep": sleeping
 
+Then decide `hold_until`: the local clock time ("HH:MM") at which THIS new state
+would realistically end and naturally give way to the next one. Be realistic
+about how long things last — a commute or shower is ~20–45 min, a gym session or
+meeting ~1–2 h, a work block several hours, a night's sleep until morning. Do NOT
+pick a time only a few minutes away; states should feel stable, not flicker.
+
 Return ONLY a JSON object:
 {
   "activity": "<short, e.g. 'on a run by the river'>",
@@ -36,5 +70,6 @@ Return ONLY a JSON object:
   "location": "<short or empty>",
   "mood": "<one or two words>",
   "busy_until": "<approx local clock time they'll be free again, 'HH:MM', or empty>",
+  "hold_until": "<local clock time 'HH:MM' this state realistically lasts until>",
   "note": "<one short sentence the character could naturally reference about what they're up to>"
 }

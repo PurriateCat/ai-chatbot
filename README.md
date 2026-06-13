@@ -42,6 +42,15 @@ backstory, voice, and the relationship. When you click **Create character**,
 `prompts/character_finalize.j2` turns the whole interview into a structured
 persona (name, appearance, a `persona_prompt`, and an opening text).
 
+### Avatar studio
+After creation you land in the **avatar studio** (`/create/:id/avatar`). An
+anime-style avatar is generated from the character's appearance
+(`services/avatar.py` → `IMAGE_MODEL`); you can edit the appearance text and roll
+a new **random seed** until the look fits. The chosen `avatar_seed` is stored on
+the character so its look stays consistent — including in chat pictures (below).
+`POST /characters/:id/avatar` regenerates synchronously; the first avatar is
+generated as a background task on finalize. Disable with `AVATAR_ENABLED=false`.
+
 ### The chat system prompt
 Every reply is generated from a single assembled system prompt
 (`prompts/system.j2`), which injects, around the **generated persona**:
@@ -64,8 +73,21 @@ conversation summary and marked compacted, so the context window stays small.
 ### Persistent memory (separate from compaction)
 During compaction, `services/memory.py` extracts durable facts (names, jobs,
 preferences, plans, meaningful moments) and stores them in the `memories`
-table. These are always injected into the prompt, independent of the rolling
-summary — so things stay present across very long sessions.
+table, independent of the rolling summary — so things stay present across very
+long sessions.
+
+**Semantic retrieval (embeddings).** Rather than dumping *every* memory into the
+prompt (which doesn't scale once a relationship has hundreds of facts), each
+memory's `content` is embedded (`OpenRouter /embeddings`, `EMBEDDING_MODEL`,
+stored as a JSON vector on the row) and only the relevant ones are injected per
+turn. It's a hybrid: **all** `self`-facts (few, needed for self-consistency) plus
+a selection of `user`-facts — the `MEMORY_ALWAYS_TOP_N` most important ones
+always, plus the `MEMORY_RETRIEVAL_TOP_K` most similar (cosine) to the current
+context (last few messages). New/changed memories are embedded on write; older
+rows are lazily backfilled on first retrieval. If embeddings are unavailable it
+falls back to importance-ranked injection, so a provider hiccup never breaks a
+turn. Toggle with `MEMORY_RETRIEVAL_ENABLED`. The Relationship panel still shows
+all memories (retrieval only affects what the model sees).
 
 ### Mood (short-term affect)
 Separate from the slow relationship state, each character has a **mood** that
@@ -125,13 +147,45 @@ back to a plain answer. Disable with `TOOLS_ENABLED=false`.
 > Requires a tool-capable model. Quality of `web_search` depends on DuckDuckGo's
 > HTML results; swap in a search API in `services/tools.py` if you want more.
 
+### Pictures & voice notes (media tools)
+Two more tools let the character reply with media instead of text. `send_voice_note`
+synthesizes spoken audio (`services/voice.py`, `TTS_ENABLED`); `send_image`
+generates a picture (`services/image.py`, `IMAGE_TOOL_ENABLED`) — a selfie, where
+they are, something they made. The image prompt is anchored on the character's
+appearance and reuses its `avatar_seed`, so the character looks consistent across
+pictures. Both run inside the same tool loop as web search but are handled in
+`chat_service` (they need DB + conversation context): the media is persisted as an
+assistant `Message` (`audio_url` / `image_url`) and pushed to the client as a
+`{"type":"voice"|"image",…}` SSE event. A media-only turn (no text) is a complete
+reply on its own.
+
+### Sending the character a picture (vision)
+Media also flows the other way: the user can attach an image to a message. The
+frontend reads the file as a base64 data URI and sends it alongside the text in
+the existing `POST /conversations/{id}/messages` body (`image_data`).
+`services/uploads.py` validates it (MIME allowlist, `UPLOAD_MAX_BYTES`) and stores
+it under `/media/uploads`; the user `Message` reuses `image_url` with the optional
+caption as `content`. When building the prompt, `prompt_builder` turns that user
+turn into multimodal content (`[{type:text}, {type:image_url}]`) and inlines the
+picture as a base64 data URI — OpenRouter can't reach our local `/media` URLs, so
+the bytes have to ride along. This needs `OPENROUTER_MODEL` to be a vision-capable
+model; toggle the whole feature with `VISION_ENABLED`.
+
 ### World state & delayed replies
-The character "has a life". A background loop (`services/world.py`) advances a
-per-conversation **world state** every `WORLD_STATE_UPDATE_INTERVAL_SECONDS`: a
-model call (`prompts/world_state.j2`) infers — from the persona's lifestyle and
-the current time — what they're plausibly doing now (`activity`, `availability` =
-`available`/`busy`/`away`/`asleep`, `mood`, `location`, `busy_until`), evolving
-continuously from the previous state.
+The character "has a life". A background loop (`services/world.py`) maintains a
+per-conversation **world state**: a model call (`prompts/world_state.j2`) infers —
+from the persona's lifestyle and the current time — what they're plausibly doing
+now (`activity`, `availability` = `available`/`busy`/`away`/`asleep`, `mood`,
+`location`, `busy_until`), evolving continuously from the previous state.
+
+Crucially the state **doesn't churn**: each generation also predicts a `hold_until`
+clock time, and the sweep leaves the status untouched until that time passes — so
+a status holds for a believable stretch (a commute ~30 min, a work block hours,
+sleep until morning) instead of being re-rolled every few minutes. The predicted
+hold is clamped to `[WORLD_STATE_MIN_HOLD_SECONDS, WORLD_STATE_MAX_HOLD_SECONDS]`.
+For realism the generation is fed the **current time and the previous hold time**,
+a short **history of recent states**, and the **last few chat messages**, so the
+state stays continuous and reflects what's actually going on.
 
 This feeds two things:
 1. **Reply timing.** When you send a message, the character's `availability` maps
@@ -152,6 +206,26 @@ feature with `WORLD_STATE_ENABLED=false` (replies are then always immediate).
 
 > Demo tip: delays are capped at `MAX_REPLY_DELAY_SECONDS` (default 180s) so you
 > never wait long, even if the character is "asleep".
+
+### Visit mode (in-person scenes)
+A common immersion snag: the character wants to *see* you, but a text chat can't
+deliver that. Visit mode bridges it. When the conversation actually gets there —
+they invite you over, you agree, you meet up — the character calls a `start_visit`
+tool and the chat shifts from texting to being **physically together**. While a
+visit is active:
+
+- the texting/"no roleplay" rule is **suspended** — `system.j2` swaps in a block
+  that lets the character play out an embodied in-person scene (gestures, the
+  room, what you're both doing), grounded in the setting it set;
+- the background "world" is **frozen** (their day pauses — they're with you) and
+  replies are always **immediate** (no deferral);
+- the frontend shows a "🏠 You're with X in person" banner.
+
+When the moment winds down (you head home, you say goodbye) the character calls
+`end_visit` and you're back to texting apart. It's driven by the model from the
+conversation — you don't toggle anything, you just play along. A forgotten visit
+auto-ends after `VISIT_MAX_HOURS`. Needs `WORLD_STATE_ENABLED`; toggle with
+`VISIT_MODE_ENABLED`.
 
 ### Human-like pacing (typing + multi-bubble)
 With `PACING_ENABLED=true` (default), a reply isn't dumped at once: it's split
@@ -199,16 +273,33 @@ All settings live in `.env` (see `.env.example`). Key ones:
 | `PROACTIVE_CHECK_INTERVAL_SECONDS`| `60`                   | How often the proactive worker runs      |
 | `PROACTIVE_MIN_SILENCE_SECONDS`   | `900`                  | Min silence before reaching out          |
 | `PROACTIVE_MAX_STREAK`            | `3`                    | Max unanswered proactive messages in a row |
+| `TRUST_MAX_RISE_PER_TURN`         | `3`                    | Max points a trust dimension can rise per turn |
+| `TRUST_MAX_DROP_PER_TURN`         | `8`                    | Max points a trust dimension can drop per turn |
+| `TRUST_DECAY_ENABLED`             | `true`                 | Feelings cool toward neutral when not reinforced |
+| `TRUST_DECAY_HALF_LIFE_DAYS`      | `10.0`                 | Half-life (days) of that cooling             |
+| `MEMORY_RETRIEVAL_ENABLED`        | `true`                 | Inject only context-relevant memories (embeddings) |
+| `EMBEDDING_MODEL`                 | `text-embedding-3-small` | Embedding model for memory retrieval       |
+| `MEMORY_RETRIEVAL_TOP_K`          | `8`                    | Semantically-relevant user memories injected |
+| `MEMORY_ALWAYS_TOP_N`             | `3`                    | Most-important user memories always injected |
 | `LOG_LEVEL`                       | `INFO`                 | Backend log level (`DEBUG`/`INFO`/…)     |
 | `LOG_JSON`                        | `false`                | One-line JSON logs for aggregators       |
+| `LOG_PROMPTS`                     | `false`                | Dump full chat prompt + reply to the logs |
 | `WORLD_STATE_ENABLED`             | `true`                 | Simulate the character's day + delays    |
-| `WORLD_STATE_UPDATE_INTERVAL_SECONDS` | `300`              | How often the character's day advances   |
+| `WORLD_STATE_MIN_HOLD_SECONDS`    | `1800`                 | Floor (and fallback) for how long a status holds |
+| `WORLD_STATE_MAX_HOLD_SECONDS`    | `28800`                | Ceiling for how long a status holds      |
 | `MAX_REPLY_DELAY_SECONDS`         | `180`                  | Cap on deferred-reply delay              |
 | `IMMEDIATE_REPLY_THRESHOLD_SECONDS` | `8`                  | Below this, reply streams live           |
 | `DISPATCH_INTERVAL_SECONDS`       | `15`                   | How often deferred replies are delivered |
+| `VISIT_MODE_ENABLED`              | `true`                 | Let the character shift to in-person visits |
+| `VISIT_MAX_HOURS`                 | `6.0`                  | Auto-end a forgotten open visit after this |
 | `TOOLS_ENABLED`                   | `true`                 | Let the character use web search/fetch   |
 | `TOOL_MAX_ROUNDS`                 | `4`                    | Max tool-call rounds per reply           |
 | `TTS_ENABLED`                     | `true`                 | Allow the character to send voice notes  |
+| `IMAGE_MODEL`                     | `x-ai/grok-imagine-image-quality` | Model for avatars + chat pictures |
+| `AVATAR_ENABLED`                  | `true`                 | Generate an avatar after creation        |
+| `IMAGE_TOOL_ENABLED`              | `true`                 | Let the character send pictures in chat  |
+| `VISION_ENABLED`                  | `true`                 | Let the user attach images (needs a vision model) |
+| `UPLOAD_MAX_BYTES`                | `8388608`              | Max size of a user-attached image (8 MB) |
 | `PACING_ENABLED`                  | `true`                 | Typing indicator + paced multi-bubble    |
 | `TYPING_CHARS_PER_SECOND`         | `18`                   | Typing speed for pacing delays           |
 | `CALLBACKS_ENABLED`               | `true`                 | Follow up on time-bound plans (`due_at`) |
@@ -245,8 +336,9 @@ backend/
     main.py            # FastAPI app + lifespan (db init, scheduler)
     config.py          # settings (pydantic-settings)
     database.py        # async engine/session + create_all
-    models.py          # User, Character, Conversation, Message, Memory (+due_at),
-                       # TrustState, MoodState, WorldState, ScheduledMessage, CreationSession
+    models.py          # User, Character (+avatar), Conversation, Message (+image/audio),
+                       # Memory (+due_at), Interest, TrustState (+phase), MoodState,
+                       # WorldState, ScheduledMessage, CreationSession
     schemas.py         # pydantic request/response models
     security.py        # bcrypt + JWT
     deps.py            # current-user dependency
@@ -256,12 +348,13 @@ backend/
     prompts/*.j2       # all prompt templates (Jinja2)
     routers/           # auth, characters (+creator), chat
     services/          # prompt_builder, chat_service, compaction, memory, trust,
-                       # mood, world, tools, voice, callbacks, character_creator,
-                       # proactive, timeutil, templates
+                       # mood, world, tools, voice, image, avatar, callbacks,
+                       # character_creator, proactive, timeutil, templates
 frontend/
   src/
     api.js             # REST + SSE streaming helper
     auth.jsx           # JWT auth context
-    pages/             # Login, Register, Characters, CreateCharacter, Chat
+    pages/             # Login, Register, Characters, CreateCharacter,
+                       # AvatarStudio, Chat
 docker-compose.yml
 ```

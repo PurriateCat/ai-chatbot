@@ -102,11 +102,107 @@ VOICE_NOTE_TOOL = {
 }
 
 
+# A picture tool the model can call to send a generated image. Like the voice
+# tool, its execution needs DB + conversation context, so it is handled in
+# chat_service and NOT dispatched through execute_tool — only its schema is here.
+IMAGE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "send_image",
+        "description": (
+            "Send the user a picture — a selfie, what you're looking at, "
+            "something you made or are doing. Use it occasionally, when showing "
+            "something visually fits the moment better than describing it. The "
+            "image is generated from your description and sent as a photo "
+            "message. Your own appearance is added automatically, so just "
+            "describe the scene, pose or setting."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string",
+                    "description": (
+                        "What the picture shows — scene, pose, setting, "
+                        "expression. E.g. 'selfie smiling at a cozy cafe holding "
+                        "a latte' or 'the sunset from my balcony'. Don't re-describe "
+                        "your face/hair; that's added for you."
+                    ),
+                },
+                "caption": {
+                    "type": "string",
+                    "description": (
+                        "Optional short text to send along with the picture, in "
+                        "your own voice and language (like a caption)."
+                    ),
+                },
+            },
+            "required": ["description"],
+        },
+    },
+}
+
+
+# Visit tools let the character shift the chat into an in-person "visit": the
+# user comes over (or they meet up) and the conversation is played out as if
+# they're physically together. Like the media tools, these need DB +
+# conversation context, so they are handled inline in chat_service and NOT
+# dispatched through execute_tool — only their schemas live here.
+START_VISIT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "start_visit",
+        "description": (
+            "Switch into an in-person visit: use this the moment the two of you "
+            "are actually together — they've come over, you've met up, you open "
+            "the door to them. From then on you're physically in the same place, "
+            "not texting. Only call this when it genuinely happens in the "
+            "conversation (they agree to come / arrive), never out of nowhere. "
+            "After calling it, talk and act as if you're together in person."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "scene": {
+                    "type": "string",
+                    "description": (
+                        "A short description of the setting you're now sharing, "
+                        "e.g. 'they just arrived at my apartment, we're in the "
+                        "kitchen' or 'we met at the café on the corner'."
+                    ),
+                }
+            },
+            "required": ["scene"],
+        },
+    },
+}
+
+END_VISIT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "end_visit",
+        "description": (
+            "End the in-person visit and go back to texting apart. Call this when "
+            "the visit naturally winds down — they head home, you say goodbye, the "
+            "moment is clearly over. After this you're messaging from different "
+            "places again."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
 def chat_tools() -> list[dict]:
     """Tool schemas exposed for a chat turn, honoring feature flags."""
     schemas = list(TOOLS) if settings.tools_enabled else []
     if settings.tts_enabled:
         schemas.append(VOICE_NOTE_TOOL)
+    if settings.image_tool_enabled:
+        schemas.append(IMAGE_TOOL)
+    # Visit mode rides on the world state, so it needs that enabled too.
+    if settings.visit_mode_enabled and settings.world_state_enabled:
+        schemas.append(START_VISIT_TOOL)
+        schemas.append(END_VISIT_TOOL)
     return schemas or None
 
 

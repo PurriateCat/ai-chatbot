@@ -3,7 +3,7 @@ import logging
 
 from .config import settings
 from .database import AsyncSessionLocal
-from .services import callbacks, chat_service, proactive, world
+from .services import callbacks, chat_service, events, proactive, world
 
 logger = logging.getLogger("app.scheduler")
 
@@ -22,6 +22,11 @@ async def _loop(name: str, interval: int, body) -> None:
 
 
 async def _proactive_body() -> None:
+    # Let the character's life unfold first, so a fresh event can motivate the
+    # proactive reach-out evaluated right after.
+    if settings.life_events_enabled:
+        async with AsyncSessionLocal() as db:
+            await events.events_sweep(db)
     async with AsyncSessionLocal() as db:
         await proactive.run_sweep(db)
     async with AsyncSessionLocal() as db:

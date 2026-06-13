@@ -8,12 +8,14 @@ Facts:
 - Time since the user last wrote: {{ silence_human }}
 - Messages the character has already sent since the user's last reply: {{ streak }}
 {% if world %}- What the character is doing right now: {{ world.activity }} (currently {{ world.availability }}){% endif %}
+{% if pending_event %}- Something just happened in the character's own day that they may want to share: "{{ pending_event }}"{% endif %}
 - How the character feels about the user:
 {% for name, value in trust.items() %}  - {{ name }}: {{ value }}
 {% endfor %}
 
 Consider:
 - More silence makes reaching out more natural; very recent silence does not.
+{% if pending_event %}- Having something genuine on their mind that connects to the user (above) is a strong, natural reason to reach out — more so than reaching out for no reason. But it still shouldn't override deep night, being asleep, or already having sent several unanswered messages.{% endif %}
 {% if world %}- If the character is "asleep", they would NOT text now. If "away"/"busy", they're unlikely to. If "available", a message is more natural.{% endif %}
 - Deep night hours (roughly 23:00–07:00) → usually wait, unless very close.
 - If they've already sent {{ streak }} unanswered message(s), they'd likely hold

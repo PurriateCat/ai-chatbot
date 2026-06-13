@@ -52,7 +52,7 @@ async def maybe_compact(
     )
     try:
         new_summary = await openrouter.complete(
-            [{"role": "user", "content": prompt}], temperature=0.3
+            [{"role": "user", "content": prompt}], temperature=0.3, tag="compaction"
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("compaction failed for conv %s: %s", conversation.id, exc)

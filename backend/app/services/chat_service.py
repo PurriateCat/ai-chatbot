@@ -13,7 +13,7 @@ from ..config import settings
 from ..database import AsyncSessionLocal
 from ..models import Character, Conversation, Message, ScheduledMessage
 from ..models import utcnow
-from . import compaction, mood, prompt_builder, tools, trust, voice
+from . import compaction, image, mood, prompt_builder, tools, trust, voice, world
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,44 @@ def _voice_text(arguments: str) -> str:
     return str(data.get("text", "")).strip() if isinstance(data, dict) else ""
 
 
+def _image_args(arguments: str) -> tuple[str, str]:
+    """Parse the send_image tool args into (description, caption)."""
+    try:
+        data = json.loads(arguments) if arguments and arguments.strip() else {}
+    except json.JSONDecodeError:
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    return (
+        str(data.get("description", "")).strip(),
+        str(data.get("caption", "")).strip(),
+    )
+
+
+def _visit_scene(arguments: str) -> str:
+    """Parse the start_visit tool args into the scene description."""
+    try:
+        data = json.loads(arguments) if arguments and arguments.strip() else {}
+    except json.JSONDecodeError:
+        return ""
+    return str(data.get("scene", "")).strip() if isinstance(data, dict) else ""
+
+
+# Result strings fed back to the model after a visit tool flips the state, so
+# the model rewrites the *same* turn in the right frame (the system prompt for
+# this turn was built before the tool ran; subsequent turns get system.j2's
+# visit block from the persisted state).
+_VISIT_STARTED_RESULT = (
+    "The user is now here with you in person. You're no longer texting — you're "
+    "physically together. Respond in the moment: what you say out loud, what "
+    "you're doing, the scene around you. Call end_visit when they leave."
+)
+_VISIT_ENDED_RESULT = (
+    "The visit is over — you're apart again, back to texting. Reply as a normal "
+    "text message."
+)
+
+
 async def get_recent_messages(
     db: AsyncSession, conversation_id: int, limit: int = 8
 ) -> list[Message]:
@@ -54,9 +92,17 @@ async def get_recent_messages(
 
 
 async def add_user_message(
-    db: AsyncSession, conversation: Conversation, content: str
+    db: AsyncSession,
+    conversation: Conversation,
+    content: str,
+    image_url: str = "",
 ) -> Message:
-    msg = Message(conversation_id=conversation.id, role="user", content=content)
+    msg = Message(
+        conversation_id=conversation.id,
+        role="user",
+        content=content,
+        image_url=image_url,
+    )
     db.add(msg)
     now = utcnow()
     conversation.last_message_at = now
@@ -120,6 +166,39 @@ async def _send_voice_note(
     return msg
 
 
+async def _send_image(
+    db: AsyncSession,
+    conversation: Conversation,
+    character: Character,
+    description: str,
+    caption: str,
+    is_proactive: bool,
+) -> Message | None:
+    """Generate a picture and persist it as an assistant message."""
+    prompt = image.build_character_image_prompt(character, description)
+    image_url = await image.generate_to_file(
+        prompt, seed=character.avatar_seed or None
+    )
+    if not image_url:
+        return None
+    msg = Message(
+        conversation_id=conversation.id,
+        role="assistant",
+        content=caption,
+        image_url=image_url,
+        is_proactive=is_proactive,
+    )
+    db.add(msg)
+    conversation.last_message_at = utcnow()
+    conversation.last_message_role = "assistant"
+    if is_proactive:
+        conversation.proactive_streak += 1
+    db.add(conversation)
+    await db.commit()
+    await db.refresh(msg)
+    return msg
+
+
 async def stream_reply(
     db: AsyncSession,
     conversation: Conversation,
@@ -148,6 +227,7 @@ async def stream_reply(
     active_tools = tools.chat_tools()
     produced: list[str] = []
     voice_sent = False
+    image_sent = False
 
     try:
         for round_i in range(settings.tool_max_rounds + 1):
@@ -207,6 +287,37 @@ async def stream_reply(
                         result = "Voice note delivered to the user."
                     else:
                         result = "Voice note couldn't be sent; reply with text instead."
+                elif name == "send_image":
+                    description, caption = _image_args(arguments)
+                    imsg = (
+                        await _send_image(
+                            db, conversation, character, description, caption, is_proactive
+                        )
+                        if description
+                        else None
+                    )
+                    if imsg is not None:
+                        image_sent = True
+                        yield {
+                            "type": "image",
+                            "message_id": imsg.id,
+                            "content": imsg.content,
+                            "image_url": imsg.image_url,
+                            "is_proactive": is_proactive,
+                            "created_at": imsg.created_at.isoformat(),
+                        }
+                        result = "Picture delivered to the user."
+                    else:
+                        result = "Picture couldn't be sent; reply with text instead."
+                elif name == "start_visit":
+                    scene = _visit_scene(arguments)
+                    await world.start_visit(db, conversation.id, scene)
+                    yield {"type": "visit", "state": "started", "scene": scene}
+                    result = _VISIT_STARTED_RESULT
+                elif name == "end_visit":
+                    await world.end_visit(db, conversation.id)
+                    yield {"type": "visit", "state": "ended", "scene": ""}
+                    result = _VISIT_ENDED_RESULT
                 else:
                     result = await tools.execute_tool(name, arguments)
 
@@ -219,7 +330,7 @@ async def stream_reply(
                 )
     except Exception:  # noqa: BLE001
         logger.exception("streaming failed (conv=%s)", conversation.id)
-        if not produced and not voice_sent:
+        if not produced and not voice_sent and not image_sent:
             # Resilient fallback (e.g. model rejects tools): plain answer.
             try:
                 async for delta in openrouter.stream_chat(
@@ -233,9 +344,9 @@ async def stream_reply(
 
     content = "".join(produced).strip()
     if not content:
-        if voice_sent:
-            # The voice note is the whole reply; nothing more to persist.
-            yield {"type": "done", "message_id": None, "content": "", "voice_only": True}
+        if voice_sent or image_sent:
+            # The voice note / picture is the whole reply; nothing more to persist.
+            yield {"type": "done", "message_id": None, "content": "", "media_only": True}
             return
         logger.warning("Empty reply (conv=%s)", conversation.id)
         yield {"type": "error", "detail": "empty_response"}
@@ -249,6 +360,7 @@ async def stream_reply(
             yield {"type": "bubble", "text": bubble}
 
     msg = await _persist_assistant(db, conversation, content, is_proactive)
+    prompt_builder.log_reply(conversation, content)
     logger.info(
         "Reply persisted (conv=%s, msg=%s, chars=%d)",
         conversation.id,
@@ -272,6 +384,7 @@ async def generate_reply(
     is_proactive: bool = False,
     delayed: bool = False,
     callback: str = "",
+    event: str = "",
 ) -> Message | None:
     """Non-streaming generation (proactive worker + deferred-reply dispatch +
     scheduled callbacks), with the same agentic tool loop as the streaming path."""
@@ -282,11 +395,13 @@ async def generate_reply(
         is_proactive=is_proactive,
         delayed=delayed,
         callback=callback,
+        event=event,
     )
     messages = list(base_messages)
     active_tools = tools.chat_tools()
     content = ""
     last_voice: Message | None = None
+    last_image: Message | None = None
     try:
         for round_i in range(settings.tool_max_rounds + 1):
             use_tools = active_tools if round_i < settings.tool_max_rounds else None
@@ -322,6 +437,26 @@ async def generate_reply(
                         result = "Voice note delivered to the user."
                     else:
                         result = "Voice note couldn't be sent; reply with text instead."
+                elif name == "send_image":
+                    description, caption = _image_args(arguments)
+                    imsg = (
+                        await _send_image(
+                            db, conversation, character, description, caption, is_proactive
+                        )
+                        if description
+                        else None
+                    )
+                    if imsg is not None:
+                        last_image = imsg
+                        result = "Picture delivered to the user."
+                    else:
+                        result = "Picture couldn't be sent; reply with text instead."
+                elif name == "start_visit":
+                    await world.start_visit(db, conversation.id, _visit_scene(arguments))
+                    result = _VISIT_STARTED_RESULT
+                elif name == "end_visit":
+                    await world.end_visit(db, conversation.id)
+                    result = _VISIT_ENDED_RESULT
                 else:
                     result = await tools.execute_tool(name, arguments)
                 messages.append(
@@ -333,7 +468,7 @@ async def generate_reply(
                 )
     except Exception as exc:  # noqa: BLE001
         logger.warning("generate_reply tool loop failed: %s", exc)
-        if not content and last_voice is None:
+        if not content and last_voice is None and last_image is None:
             try:
                 content = await openrouter.complete(
                     base_messages, temperature=CHAT_TEMPERATURE
@@ -344,8 +479,9 @@ async def generate_reply(
 
     content = content.strip()
     if not content:
-        # A voice note alone is a complete reply.
-        return last_voice
+        # A voice note or picture alone is a complete reply.
+        return last_image or last_voice
+    prompt_builder.log_reply(conversation, content)
     return await _persist_assistant(db, conversation, content, is_proactive)
 
 
@@ -403,6 +539,15 @@ async def run_post_turn(conversation_id: int, character_id: int) -> None:
             await trust.update_trust(db, conversation, character, transcript)
         except Exception:  # noqa: BLE001
             logger.exception("post-turn trust update failed")
+        # Let the world state catch up to what was just said before mood reads it:
+        # the sim still leads on its own schedule, but a clear transition in the
+        # chat ("heading out", "going to bed") should land in the state now rather
+        # than wait for the hold to expire. world_state.j2 is continuity-biased.
+        if settings.world_state_enabled:
+            try:
+                await world.update_world_state(db, conversation, character)
+            except Exception:  # noqa: BLE001
+                logger.exception("post-turn world update failed")
         try:
             await mood.update_mood(db, conversation, character, transcript)
         except Exception:  # noqa: BLE001

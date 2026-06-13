@@ -90,6 +90,7 @@ export const api = {
 
   listCharacters: () => request("/characters"),
   getCharacter: (id) => request(`/characters/${id}`),
+  deleteCharacter: (id) => request(`/characters/${id}`, { method: "DELETE" }),
   startCreator: () => request("/characters/creator", { method: "POST" }),
   finalizeCreator: (sessionId) =>
     request(`/characters/creator/${sessionId}/finalize`, { method: "POST" }),
@@ -107,6 +108,8 @@ export const api = {
     request(`/conversations/${conversationId}/world`),
   getInterests: (conversationId) =>
     request(`/conversations/${conversationId}/interests`),
+  regenerateAvatar: (characterId, body = {}) =>
+    request(`/characters/${characterId}/avatar`, { method: "POST", body }),
 };
 
 export { API_BASE };

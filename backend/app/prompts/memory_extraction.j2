@@ -1,15 +1,32 @@
-You maintain {{ character_name }}'s long-term memory of the user. From the
-conversation excerpt below, extract durable facts worth remembering for months:
-personal details (name, job, family, where they live), preferences and dislikes,
-important events, promises/plans, recurring topics, and meaningful moments in the
-relationship.
+You maintain {{ character_name }}'s long-term memory. From the conversation
+excerpt below, extract durable facts worth remembering for months. Capture TWO
+kinds:
+1. Facts about the USER — personal details (name, job, family, where they live),
+   preferences and dislikes, important events, promises/plans, recurring topics,
+   and meaningful moments in the relationship.
+2. Facts {{ character_name }} has established about THEMSELF — their own job,
+   hobbies, family, where they live, background, things they said about their own
+   life ("I produce music", "my brother Tom just moved to Munich"). These keep
+   {{ character_name }} consistent so they never contradict their own story later.
 
 It is currently {{ now_str }} ({{ weekday }}), local time.
 
 Rules:
 - Only lasting facts. Skip small talk, the weather, fleeting moods.
-- Each memory is a short standalone statement from the character's point of view
+- Tag each memory with "subject": "user" for a fact about the user, "self" for a
+  fact {{ character_name }} established about themselves.
+- A user fact is a short standalone statement from the character's point of view
   about the user ("User's sister is named Mia and lives in Berlin.").
+- A self fact is a short standalone statement about {{ character_name }}, in their
+  own voice ("I produce lo-fi music." / "I have a younger brother, Tom."). Only
+  capture self-facts newly established in conversation — don't restate obvious
+  persona traits.
+- CRITICAL — never swap subjects. In the excerpt, ASSISTANT lines are
+  {{ character_name }} speaking; USER lines are the other person. A job, hobby or
+  activity is a "self" fact ONLY if {{ character_name }} (an ASSISTANT line)
+  claimed it about themselves. If the USER said it about themselves ("USER: I make
+  music"), it is a USER fact — never a self-fact. Do NOT attribute the user's own
+  life, work or hobbies to {{ character_name }}.
 - Don't duplicate things already in the existing memory list.
 - If the memory is a time-bound plan worth checking in on AFTERWARDS (a job
   interview, a date, an exam, a doctor's appointment, a trip, a deadline), set
@@ -23,16 +40,16 @@ Rules:
 - If nothing is worth saving, return empty lists.
 
 Existing memories:
-{% if existing %}{% for m in existing %}- {{ m }}
+{% if existing %}{% for m in existing %}- [{{ m.subject }}] {{ m.content }}
 {% endfor %}{% else %}(none yet){% endif %}
 
 Return ONLY a JSON object:
 {
   "memories": [
-    { "content": "<new fact>", "category": "personal|preference|event|relationship|plan|general", "importance": <1-10>, "due_at": "<ISO-8601 local datetime, optional>" }
+    { "content": "<new fact>", "subject": "user|self", "category": "personal|preference|event|relationship|plan|general", "importance": <1-10>, "due_at": "<ISO-8601 local datetime, optional>" }
   ],
   "updates": [
-    { "old": "<exact existing memory being replaced>", "content": "<corrected fact>", "category": "<category>", "importance": <1-10> }
+    { "old": "<exact existing memory being replaced>", "content": "<corrected fact>", "subject": "user|self", "category": "<category>", "importance": <1-10> }
   ],
   "interests": [
     { "topic": "<short topic label, e.g. 'rock climbing', 'sci-fi films', 'cooking'>", "sentiment": "positive|negative|neutral" }
@@ -42,6 +59,9 @@ Return ONLY a JSON object:
 Also extract interests: topics, hobbies, or subjects the user has shown genuine engagement with in this excerpt. Keep topic labels short (2–4 words). Only include things the user actively brought up or responded positively to — not just mentioned in passing. Use "negative" sentiment for things they clearly dislike. Omit if nothing stands out.
 
 === CONVERSATION EXCERPT ===
+(ASSISTANT = {{ character_name }} speaking. USER = the other person. "I"/"me" on
+an ASSISTANT line refers to {{ character_name }}; "I"/"me" on a USER line refers to
+the other person.)
 {% for m in transcript %}
 {{ m.role | upper }}: {{ m.content }}
 {% endfor %}

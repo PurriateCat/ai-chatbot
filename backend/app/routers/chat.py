@@ -10,10 +10,18 @@ from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import Character, Conversation, Message, User
-from ..schemas import InterestOut, MemoryOut, MessageOut, SendMessageRequest, TrustOut, WorldOut
-from ..services import chat_service, mood, world
+from ..schemas import (
+    InterestOut,
+    LifeEventOut,
+    MemoryOut,
+    MessageOut,
+    SendMessageRequest,
+    TrustOut,
+    WorldOut,
+)
+from ..services import chat_service, events, mood, uploads, world
 from ..services.memory import get_interests, get_memories
-from ..services.trust import compute_phase, get_or_create_trust
+from ..services.trust import current_trust, get_or_create_trust
 
 router = APIRouter(prefix="/conversations", tags=["chat"])
 
@@ -63,13 +71,25 @@ async def send_message(
 ):
     conversation, character = await _get_conversation(db, conversation_id, user)
     content = payload.content.strip()
-    if not content:
+
+    image_url = ""
+    if payload.image_data:
+        if not settings.vision_enabled:
+            raise HTTPException(status_code=400, detail="Image upload is disabled")
+        image_url, err = await uploads.store_data_uri(payload.image_data)
+        if err:
+            raise HTTPException(status_code=400, detail=err)
+
+    if not content and not image_url:
         raise HTTPException(status_code=400, detail="Empty message")
 
-    user_msg = await chat_service.add_user_message(db, conversation, content)
+    user_msg = await chat_service.add_user_message(
+        db, conversation, content, image_url=image_url
+    )
     user_event = {
         "type": "user",
         "message_id": user_msg.id,
+        "image_url": user_msg.image_url,
         "created_at": user_msg.created_at.isoformat(),
     }
 
@@ -130,16 +150,16 @@ async def get_trust(
 ):
     conversation, _ = await _get_conversation(db, conversation_id, user)
     state = await get_or_create_trust(db, conversation.id)
+    trust_now = await current_trust(db, conversation.id)
     current_mood = (
         await mood.current_mood(db, conversation.id)
         if settings.mood_enabled
         else {"dimensions": {}, "label": ""}
     )
-    phase = state.phase or compute_phase(state.dimensions or {})
     return TrustOut(
-        dimensions=state.dimensions or {},
-        rationale=state.rationale,
-        relationship_phase=phase,
+        dimensions=trust_now["dimensions"],
+        rationale=trust_now["rationale"],
+        relationship_phase=trust_now["phase"],
         updated_at=state.updated_at,
         mood=current_mood["dimensions"],
         mood_label=current_mood["label"],
@@ -166,6 +186,16 @@ async def list_interests(
     return await get_interests(db, conversation.id)
 
 
+@router.get("/{conversation_id}/events", response_model=list[LifeEventOut])
+async def list_events(
+    conversation_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation, _ = await _get_conversation(db, conversation_id, user)
+    return await events.get_recent_events(db, conversation.id, limit=20)
+
+
 @router.get("/{conversation_id}/world", response_model=WorldOut)
 async def get_world(
     conversation_id: int,
@@ -182,4 +212,6 @@ async def get_world(
         mood=ws.mood,
         busy_until=ws.busy_until,
         note=ws.note,
+        user_present=bool(ws.user_present),
+        visit_note=ws.visit_note or "",
     )

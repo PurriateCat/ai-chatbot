@@ -1,6 +1,7 @@
 import json
+import random
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,13 +10,15 @@ from ..database import get_db
 from ..deps import get_current_user
 from ..models import Character, Conversation, CreationSession, User
 from ..schemas import (
+    AvatarOut,
+    AvatarRegenerateRequest,
     CharacterDetail,
     CharacterSummary,
     CreatorFinalizeResponse,
     CreatorMessageRequest,
     CreatorStartResponse,
 )
-from ..services import character_creator
+from ..services import avatar, character_creator, character_service
 
 router = APIRouter(prefix="/characters", tags=["characters"])
 
@@ -73,6 +76,7 @@ async def creator_message(
 @router.post("/creator/{session_id}/finalize", response_model=CreatorFinalizeResponse)
 async def finalize_creator(
     session_id: int,
+    background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -85,6 +89,7 @@ async def finalize_creator(
             status_code=400, detail="Tell the agent a bit about the character first"
         )
     character = await character_creator.finalize(db, session, user)
+    background_tasks.add_task(avatar.generate_background, character.id)
     return CreatorFinalizeResponse(character_id=character.id)
 
 
@@ -107,6 +112,7 @@ async def list_characters(
                 name=character.name,
                 appearance=character.appearance,
                 greeting=character.greeting,
+                avatar_url=character.avatar_url or "",
                 conversation_id=conversation.id,
                 created_at=character.created_at,
             )
@@ -134,7 +140,53 @@ async def get_character(
         name=character.name,
         appearance=character.appearance,
         greeting=character.greeting,
+        avatar_url=character.avatar_url or "",
         conversation_id=conversation.id,
         created_at=character.created_at,
         persona_prompt=character.persona_prompt,
+    )
+
+
+@router.delete("/{character_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_character(
+    character_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a character and all of its data (conversation, messages, memories,
+    relationship state, media files)."""
+    character = await db.get(Character, character_id)
+    if character is None or character.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Character not found")
+    await character_service.delete_character(db, character)
+
+
+@router.post("/{character_id}/avatar", response_model=AvatarOut)
+async def regenerate_avatar(
+    character_id: int,
+    payload: AvatarRegenerateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate a fresh avatar with a new random seed (the studio's "random"
+    button). An optional edited appearance is saved on the character so future
+    images (chat pictures included) stay consistent with the new look."""
+    character = await db.get(Character, character_id)
+    if character is None or character.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Character not found")
+
+    if payload.appearance is not None and payload.appearance.strip():
+        character.appearance = payload.appearance.strip()
+    # New seed → a genuinely different face on each regenerate.
+    character.avatar_seed = random.randint(0, 2**31 - 1)
+    db.add(character)
+    await db.commit()
+
+    url = await avatar.generate_and_save(db, character)
+    if url is None:
+        raise HTTPException(status_code=502, detail="Avatar generation failed")
+    return AvatarOut(
+        avatar_url=url,
+        avatar_seed=character.avatar_seed,
+        appearance=character.appearance,
     )

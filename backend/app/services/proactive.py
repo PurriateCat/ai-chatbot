@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import openrouter
 from ..config import settings
 from ..models import Character, Conversation
-from . import chat_service, timeutil, trust, world
+from . import chat_service, events, timeutil, trust, world
 from .templates import render
 
 logger = logging.getLogger(__name__)
@@ -45,17 +45,26 @@ async def evaluate_conversation(
         if since_check < settings.proactive_min_silence_seconds:
             return False
 
-    trust_state = await trust.get_or_create_trust(db, conversation.id)
+    trust_now = await trust.current_trust(db, conversation.id)
     world_ctx = None
     if settings.world_state_enabled:
         ws = await world.get_or_create_world_state(db, conversation.id)
         world_ctx = world.world_dict(ws)
+
+    # Something from the character's own life worth bringing up gives the
+    # reach-out a genuine motive ("a track reminded me of you") instead of an
+    # empty "you've been quiet" ping.
+    pending_event = None
+    if settings.life_events_enabled:
+        pending_event = await events.get_shareable_event(db, conversation.id)
+
     time_ctx = timeutil.format_now()
     prompt = render(
         "proactive_decision.j2",
         character_name=character.name,
-        trust=trust_state.dimensions or {},
+        trust=trust_now["dimensions"],
         world=world_ctx,
+        pending_event=pending_event.summary if pending_event else "",
         silence_human=timeutil.humanize_delta(silence),
         streak=conversation.proactive_streak,
         **time_ctx,
@@ -67,7 +76,7 @@ async def evaluate_conversation(
 
     try:
         decision = await openrouter.complete_json(
-            [{"role": "user", "content": prompt}], temperature=0.3
+            [{"role": "user", "content": prompt}], temperature=0.3, tag="proactive"
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("proactive decision failed: %s", exc)
@@ -82,12 +91,25 @@ async def evaluate_conversation(
         return False
 
     msg = await chat_service.generate_reply(
-        db, conversation, character, is_proactive=True
+        db,
+        conversation,
+        character,
+        is_proactive=True,
+        event=pending_event.summary if pending_event else "",
     )
     if msg is None:
         return False
 
-    logger.info("Conv %s: sent proactive message %s", conversation.id, msg.id)
+    # The event has now been brought up — don't surface it again.
+    if pending_event is not None:
+        await events.mark_shared(db, pending_event)
+
+    logger.info(
+        "Conv %s: sent proactive message %s%s",
+        conversation.id,
+        msg.id,
+        " (about life event)" if pending_event else "",
+    )
     # Treat it like any other turn for memory/trust upkeep.
     await chat_service.run_post_turn(conversation.id, character.id)
     return True

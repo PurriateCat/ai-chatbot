@@ -1,4 +1,5 @@
 import logging
+import random
 from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +24,7 @@ def _creator_system() -> dict:
 async def start_session(db: AsyncSession, user: User) -> CreationSession:
     messages = [_creator_system(), {"role": "user", "content": _KICKOFF}]
     try:
-        opener = (await openrouter.complete(messages, temperature=0.8)).strip()
+        opener = (await openrouter.complete(messages, temperature=0.8, tag="char_opener")).strip()
     except Exception as exc:  # noqa: BLE001
         logger.warning("creator opener failed: %s", exc)
         opener = (
@@ -87,7 +88,7 @@ async def finalize(
     )
     prompt = render("character_finalize.j2", messages=interview)
     data = await openrouter.complete_json(
-        [{"role": "user", "content": prompt}], temperature=0.5
+        [{"role": "user", "content": prompt}], temperature=0.5, tag="char_create"
     )
 
     name = (data.get("name") or "Alex").strip()[:120]
@@ -101,6 +102,7 @@ async def finalize(
         appearance=appearance,
         persona_prompt=persona,
         greeting=greeting,
+        avatar_seed=random.randint(0, 2**31 - 1),
     )
     db.add(character)
     await db.commit()

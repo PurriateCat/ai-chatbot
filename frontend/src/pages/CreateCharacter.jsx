@@ -78,7 +78,7 @@ export default function CreateCharacter() {
     setError("");
     try {
       const { character_id } = await api.finalizeCreator(sessionId);
-      navigate(`/chat/${character_id}`);
+      navigate(`/create/${character_id}/avatar`);
     } catch (e) {
       setError(e.message || "Couldn't create the character yet.");
       setFinalizing(false);

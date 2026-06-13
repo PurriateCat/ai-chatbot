@@ -4,6 +4,7 @@ import Login from "./pages/Login.jsx";
 import Register from "./pages/Register.jsx";
 import Characters from "./pages/Characters.jsx";
 import CreateCharacter from "./pages/CreateCharacter.jsx";
+import AvatarStudio from "./pages/AvatarStudio.jsx";
 import Chat from "./pages/Chat.jsx";
 
 function Protected({ children }) {
@@ -38,6 +39,14 @@ export default function App() {
         element={
           <Protected>
             <CreateCharacter />
+          </Protected>
+        }
+      />
+      <Route
+        path="/create/:characterId/avatar"
+        element={
+          <Protected>
+            <AvatarStudio />
           </Protected>
         }
       />
